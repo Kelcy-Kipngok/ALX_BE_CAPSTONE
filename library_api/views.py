@@ -1,92 +1,200 @@
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from django.shortcuts import get_object_or_404
 from django.db import transaction as db_transaction
-from .models import Book, Transaction
-from .serializers import BookSerializer, TransactionSerializer, UserSerializer
-from .permissions import IsAdminOrReadOnly
-from django.contrib.auth.models import User
+from django.utils import timezone
+from django.core.mail import send_mail
 from rest_framework.permissions import IsAuthenticated
+from django.contrib.auth.models import User
+from django.conf import settings
+from django_filters.rest_framework import DjangoFilterBackend
 
+from .models import Book, Transaction, LibraryUser
+from .serializers import (
+    BookSerializer,
+    CreateBookSerializer,
+    TransactionSerializer,
+    UserSerializer,
+    LibraryUserSerializer,
+)
+from .permissions import IsAdminOrReadOnly
+
+
+# ========================
+# HELPER FUNCTION
+# ========================
+def send_overdue_email(transaction: Transaction):
+    """Send email notification to user for overdue books"""
+    if not transaction.user.email:
+        return
+
+    subject = f"Overdue Book Reminder: {transaction.book.title}"
+    message = (
+        f"Dear {transaction.user.username},\n\n"
+        f"The book '{transaction.book.title}' you checked out is overdue by {transaction.days_overdue} day(s).\n"
+        f"Current penalty: Sh {transaction.penalty}\n"
+        f"Please return the book and/or pay the penalty to avoid further charges.\n\n"
+        "Thank you,\nLibrary Team"
+    )
+    send_mail(subject, message, settings.DEFAULT_FROM_EMAIL, [transaction.user.email])
+
+
+# ========================
+# BOOK VIEWSET
+# ========================
 class BookViewSet(viewsets.ModelViewSet):
     queryset = Book.objects.all().order_by('title')
-    serializer_class = BookSerializer
     permission_classes = [IsAdminOrReadOnly]
-    filter_backends = [filters.SearchFilter]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ['available_copies']  # exact filtering if needed
     search_fields = ['title', 'author', 'isbn']
+    ordering_fields = ['title', 'author', 'isbn', 'total_copies', 'available_copies']
+
+    def get_serializer_class(self):
+        if self.action in ['create', 'update', 'partial_update']:
+            return CreateBookSerializer
+        return BookSerializer
 
     def get_queryset(self):
         qs = super().get_queryset()
-        # optional ?available=true filter
+
+        # Filter by availability
         available = self.request.query_params.get('available')
-        if available is not None:
-            if available.lower() in ['1','true','yes']:
+        if available:
+            if available.lower() in ['1', 'true', 'yes']:
                 qs = qs.filter(available_copies__gt=0)
-            else:
+            elif available.lower() in ['0', 'false', 'no']:
                 qs = qs.filter(available_copies__lte=0)
+
+        # Additional filters by table-style columns
+        title = self.request.query_params.get('title')
+        author = self.request.query_params.get('author')
+        isbn = self.request.query_params.get('isbn')
+
+        if title:
+            qs = qs.filter(title__icontains=title)
+        if author:
+            qs = qs.filter(author__icontains=author)
+        if isbn:
+            qs = qs.filter(isbn__icontains=isbn)
+
         return qs
+
+    @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
+    def available(self, request):
+        """GET /books/available/ - Only books with available copies"""
+        qs = self.get_queryset().filter(available_copies__gt=0)
+        serializer = self.get_serializer(qs, many=True)
+        return Response(serializer.data)
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def checkout(self, request, pk=None):
-        """
-        Endpoint: POST /books/{id}/checkout/
-        Body may include optional due_date (YYYY-MM-DD)
-        """
         book = self.get_object()
         user = request.user
 
-        # Check if user already has a copy of this book checked out and not returned
-        existing = Transaction.objects.filter(user=user, book=book, transaction_type=Transaction.CHECKOUT, returned=False).exists()
-        if existing:
-            return Response({"detail":"You already have this book checked out."}, status=status.HTTP_400_BAD_REQUEST)
+        # Prevent multiple active checkouts
+        if Transaction.objects.filter(user=user, transaction_type=Transaction.CHECKOUT, returned=False).exists():
+            return Response(
+                {"detail": "Cannot checkout this book because you have another book not returned."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if book.available_copies < 1:
-            return Response({"detail":"No copies available."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"detail": "No copies available."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Optional due_date input
+        due_date_input = request.data.get('due_date')
+        if due_date_input:
+            try:
+                due_date = timezone.datetime.strptime(due_date_input, "%Y-%m-%d").date()
+                if due_date < timezone.now().date():
+                    return Response({"detail": "Due date cannot be in the past."}, status=status.HTTP_400_BAD_REQUEST)
+            except ValueError:
+                return Response({"detail": "Invalid due date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            due_date = timezone.now().date() + timezone.timedelta(days=14)
 
         with db_transaction.atomic():
             book.available_copies -= 1
             book.save()
-            due_date = request.data.get('due_date', None)
-            tx = Transaction.objects.create(user=user, book=book, transaction_type=Transaction.CHECKOUT, due_date=due_date, returned=False)
-            serializer = TransactionSerializer(tx)
+            tx = Transaction.objects.create(
+                user=user,
+                book=book,
+                transaction_type=Transaction.CHECKOUT,
+                due_date=due_date,
+                returned=False
+            )
+            serializer = TransactionSerializer(tx, context={'request': request})
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def return_book(self, request, pk=None):
-        """
-        POST /books/{id}/return_book/
-        """
         book = self.get_object()
         user = request.user
 
-        # find the outstanding checkout transaction
-        try:
-            tx = Transaction.objects.filter(user=user, book=book, transaction_type=Transaction.CHECKOUT, returned=False).earliest('timestamp')
-        except Transaction.DoesNotExist:
-            return Response({"detail":"No outstanding checkout found for this user and book."}, status=status.HTTP_400_BAD_REQUEST)
+        tx = Transaction.objects.filter(user=user, book=book, transaction_type=Transaction.CHECKOUT, returned=False).first()
+        if not tx:
+            return Response({"detail": "No active checkout found for this book."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Check for unpaid penalty
+        penalty = tx.penalty
+        if penalty > 0 and not tx.penalty_paid:
+            return Response(
+                {"detail": f"Cannot return book. Pending penalty: Sh {penalty}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         with db_transaction.atomic():
             tx.returned = True
+            tx.return_date = timezone.now().date()
             tx.save()
-            # create a return transaction (optional)
+
+            # Log return transaction
             Transaction.objects.create(user=user, book=book, transaction_type=Transaction.RETURN, returned=True)
-            book.available_copies += 1
-            # ensure available_copies doesn't exceed total_copies
-            if book.available_copies > book.total_copies:
-                book.available_copies = book.total_copies
+
+            book.available_copies = min(book.total_copies, book.available_copies + 1)
             book.save()
-            return Response({"detail":"Book returned successfully."}, status=status.HTTP_200_OK)
+
+            return Response({"detail": "Book returned successfully."}, status=status.HTTP_200_OK)
 
 
+# ========================
+# TRANSACTION VIEWSET
+# ========================
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = Transaction.objects.select_related('user','book').all().order_by('-timestamp')
     serializer_class = TransactionSerializer
     permission_classes = [IsAuthenticated]
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ['transaction_type', 'returned']
+    search_fields = ['book__title', 'user__username']
+    ordering_fields = ['timestamp', 'due_date']
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        # users can see their own transactions; staff can see all
-        if self.request.user.is_staff:
+        qs = Transaction.objects.select_related('user', 'book').order_by('-timestamp')
+
+        # Send overdue email notifications for overdue books
+        if not self.request.user.is_staff:
+            for tx in qs.filter(user=self.request.user, returned=False):
+                if tx.is_overdue:
+                    send_overdue_email(tx)
+            return qs.filter(user=self.request.user)
+        else:
             return qs
-        return qs.filter(user=self.request.user)
+
+
+# ========================
+# USER VIEWSET
+# ========================
+class UserViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = User.objects.all().order_by('username')
+    serializer_class = UserSerializer
+    permission_classes = [IsAuthenticated]
+
+
+# ========================
+# LIBRARY USER VIEWSET
+# ========================
+class LibraryUserViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = LibraryUser.objects.select_related('user').all()
+    serializer_class = LibraryUserSerializer
+    permission_classes = [IsAuthenticated]

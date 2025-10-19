@@ -8,12 +8,11 @@ from datetime import timedelta
 import os
 from dotenv import load_dotenv
 
-# Load environment variables from .env file (optional)
+# ---------------------------------------------------------------------
+# LOAD ENVIRONMENT VARIABLES
+# ---------------------------------------------------------------------
 load_dotenv()
 
-# ---------------------------------------------------------------------
-# BASIC PATHS
-# ---------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # ---------------------------------------------------------------------
@@ -21,18 +20,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # ---------------------------------------------------------------------
 SECRET_KEY = os.getenv("SECRET_KEY", "django-insecure-default-key-change-me")
 
-DEBUG = os.getenv("DEBUG", "True").lower() == "true"
-
-ALLOWED_HOSTS = [
-    "127.0.0.1",
-    "localhost",
-    os.getenv("PYTHONANYWHERE_DOMAIN", ""),  # e.g., yourusername.pythonanywhere.com
-]
+DEBUG = False  # Set to True only during development
+ALLOWED_HOSTS = ['kelcy.pythonanywhere.com', '127.0.0.1', 'localhost']
 
 # ---------------------------------------------------------------------
 # APPLICATIONS
 # ---------------------------------------------------------------------
 INSTALLED_APPS = [
+    # Default Django apps
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -40,9 +35,11 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
 
-    # Third-party
+    # Third-party apps
     "rest_framework",
     "rest_framework.authtoken",
+    "django_filters",
+    "corsheaders",
 
     # Local apps
     "library_api",
@@ -53,8 +50,9 @@ INSTALLED_APPS = [
 # ---------------------------------------------------------------------
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
-    "whitenoise.middleware.WhiteNoiseMiddleware",  # Serve static files in production
+    "whitenoise.middleware.WhiteNoiseMiddleware",  # Serve static files on PythonAnywhere
     "django.contrib.sessions.middleware.SessionMiddleware",
+    "corsheaders.middleware.CorsMiddleware",  # Enable CORS
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
@@ -86,20 +84,12 @@ TEMPLATES = [
 WSGI_APPLICATION = "library_project.wsgi.application"
 
 # ---------------------------------------------------------------------
-# DATABASE
+# DATABASE (SQLite for simplicity)
 # ---------------------------------------------------------------------
-# Default: SQLite (good for dev and small PythonAnywhere apps)
 DATABASES = {
     "default": {
         "ENGINE": os.getenv("DB_ENGINE", "django.db.backends.sqlite3"),
         "NAME": os.getenv("DB_NAME", BASE_DIR / "db.sqlite3"),
-        # Uncomment below for MySQL or PostgreSQL if needed:
-        # "ENGINE": "django.db.backends.mysql",
-        # "NAME": os.getenv("DB_NAME", "library_db"),
-        # "USER": os.getenv("DB_USER", "yourusername"),
-        # "PASSWORD": os.getenv("DB_PASSWORD", "yourpassword"),
-        # "HOST": os.getenv("DB_HOST", "localhost"),
-        # "PORT": os.getenv("DB_PORT", "3306"),
     }
 }
 
@@ -125,17 +115,17 @@ USE_TZ = True
 # STATIC & MEDIA FILES
 # ---------------------------------------------------------------------
 STATIC_URL = "/static/"
-STATICFILES_DIRS = [BASE_DIR / "static"]  # optional local static folder
-STATIC_ROOT = BASE_DIR / "staticfiles"    # collected static files for deployment
+STATICFILES_DIRS = [BASE_DIR / "static"]  # for development
+STATIC_ROOT = BASE_DIR / "staticfiles"    # for collected static files
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
-# Enable WhiteNoise for static files in production
+# Enable WhiteNoise for static files
 STATICFILES_STORAGE = "whitenoise.storage.CompressedManifestStaticFilesStorage"
 
 # ---------------------------------------------------------------------
-# REST FRAMEWORK & AUTH SETTINGS
+# DJANGO REST FRAMEWORK SETTINGS
 # ---------------------------------------------------------------------
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
@@ -146,12 +136,17 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticatedOrReadOnly",
     ),
+    "DEFAULT_FILTER_BACKENDS": [
+        "django_filters.rest_framework.DjangoFilterBackend",
+        "rest_framework.filters.SearchFilter",
+        "rest_framework.filters.OrderingFilter",
+    ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 10,
 }
 
 # ---------------------------------------------------------------------
-# SIMPLE JWT CONFIG
+# SIMPLE JWT CONFIGURATION
 # ---------------------------------------------------------------------
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=60),
@@ -162,9 +157,24 @@ SIMPLE_JWT = {
 }
 
 # ---------------------------------------------------------------------
+# CORS HEADERS CONFIGURATION
+# ---------------------------------------------------------------------
+CORS_ALLOW_ALL_ORIGINS = True  # Allow all during development
+# For production, replace with:
+# CORS_ALLOWED_ORIGINS = ["https://your-frontend-site.com"]
+
+# ---------------------------------------------------------------------
 # DEFAULT PRIMARY KEY FIELD
 # ---------------------------------------------------------------------
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# settings.py
+EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+EMAIL_HOST = 'smtp.gmail.com'
+EMAIL_PORT = 587
+EMAIL_USE_TLS = True
+EMAIL_HOST_USER = 'reginageorge8442@gmail.com'
+EMAIL_HOST_PASSWORD = 'prbm cksn zvcp dnhb'
+DEFAULT_FROM_EMAIL = 'Library <reginageorge8442@gmail.com>'
 
 # ---------------------------------------------------------------------
 # LOGIN & LOGOUT

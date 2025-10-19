@@ -1,11 +1,15 @@
 from rest_framework.routers import DefaultRouter
-from .views import BookViewSet, TransactionViewSet
-from django.urls import path, include
+from .views import (
+    BookViewSet,
+    TransactionViewSet,
+    UserViewSet,
+    LibraryUserViewSet,
+)
 
 router = DefaultRouter()
-router.register('books', BookViewSet, basename='book')
-router.register('transactions', TransactionViewSet, basename='transaction')
+router.register(r'books', BookViewSet, basename='book')
+router.register(r'transactions', TransactionViewSet, basename='transaction')
+router.register(r'users', UserViewSet, basename='user')
+router.register(r'library-users', LibraryUserViewSet, basename='libraryuser')
 
-urlpatterns = [
-    path('', include(router.urls)),
-]
+urlpatterns = router.urls
